@@ -534,6 +534,8 @@
     </div>
 
     <script>
+      const API_BASE_URL = "https://nextstep-ai-backend-m7j7.onrender.com";
+
       const chat = document.getElementById("chat");
       const chatInner = document.getElementById("chatInner");
       const welcome = document.getElementById("welcome");
@@ -568,7 +570,15 @@
 
       let activeThreadId = "conv-1";
       let isGenerating = false;
-      let replyTimer = null;
+      let activeRequestController = null;
+
+      function cancelActiveRequest() {
+        if (activeRequestController) {
+          activeRequestController.abort();
+          activeRequestController = null;
+        }
+        isGenerating = false;
+      }
 
       function setSidebarOpen(open) {
         sidebar.classList.toggle("open", open);
@@ -643,11 +653,7 @@
 
       function switchThread(id) {
         if (!threads[id]) return;
-        if (replyTimer) {
-          window.clearTimeout(replyTimer);
-          replyTimer = null;
-          isGenerating = false;
-        }
+        cancelActiveRequest();
         activeThreadId = id;
         renderHistory();
         renderThread();
@@ -685,21 +691,7 @@
         return message;
       }
 
-      function assistantReply(prompt) {
-        const lower = prompt.toLowerCase();
-        if (lower.includes("plan")) {
-          return "A useful starting point is: define the goal, identify constraints, break the work into milestones, assign priorities, and set a realistic first deadline. What project are you working on?";
-        }
-        if (lower.includes("explain")) {
-          return "Sure — share the topic or concept you want explained, along with your current level of familiarity.";
-        }
-        if (lower.includes("writing") || lower.includes("write")) {
-          return "Paste the text you want to improve, and tell me the audience and desired tone.";
-        }
-        return "Thanks for your message. I’m ready to help — can you share a little more detail about what you need?";
-      }
-
-      function sendMessage(text) {
+      async function sendMessage(text) {
         const prompt = text.trim();
         if (!prompt || isGenerating) return;
 
@@ -710,10 +702,31 @@
         resizeInput();
 
         const typing = typingMessage();
-        replyTimer = window.setTimeout(() => {
-          replyTimer = null;
+        const threadHistory = (threads[threadId]?.messages || []).slice(0, -1);
+        const controller = new AbortController();
+        activeRequestController = controller;
+
+        try {
+          const res = await fetch(`${API_BASE_URL}/api/chat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              threadId,
+              message: prompt,
+              history: threadHistory,
+            }),
+            signal: controller.signal,
+          });
+
+          if (!res.ok) {
+            const errText = await res.text();
+            throw new Error(`HTTP ${res.status}: ${errText}`);
+          }
+
+          const data = await res.json();
+          const reply = data.reply || "No response generated.";
+
           typing.remove();
-          const reply = assistantReply(prompt);
           if (threads[threadId]) {
             threads[threadId].messages.push({ role: "assistant", text: reply });
             if (activeThreadId === threadId) {
@@ -721,9 +734,27 @@
               scrollToBottom();
             }
           }
+        } catch (err) {
+          typing.remove();
+          if (err.name === "AbortError") return;
+
+          const errMsg =
+            "Backend se connect nahi ho paya. Agar Render free tier hai to 20–30 sec baad dobara try karo.";
+          if (threads[threadId]) {
+            threads[threadId].messages.push({ role: "assistant", text: errMsg });
+            if (activeThreadId === threadId) {
+              chatInner.appendChild(createMessageElement(errMsg, "assistant"));
+              scrollToBottom();
+            }
+          }
+          console.error("Chat error:", err);
+        } finally {
+          if (activeRequestController === controller) {
+            activeRequestController = null;
+          }
           isGenerating = false;
           resizeInput();
-        }, 700);
+        }
       }
 
       input.addEventListener("input", resizeInput);
@@ -744,11 +775,7 @@
       });
 
       document.getElementById("newChat").addEventListener("click", () => {
-        if (replyTimer) {
-          window.clearTimeout(replyTimer);
-          replyTimer = null;
-          isGenerating = false;
-        }
+        cancelActiveRequest();
         const newId = `conv-${Date.now()}`;
         threads[newId] = { title: "New conversation", messages: [] };
         activeThreadId = newId;
@@ -789,11 +816,7 @@
 
       document.getElementById("clearThread").addEventListener("click", () => {
         setOptionsOpen(false);
-        if (replyTimer) {
-          window.clearTimeout(replyTimer);
-          replyTimer = null;
-          isGenerating = false;
-        }
+        cancelActiveRequest();
         if (threads[activeThreadId]) {
           threads[activeThreadId].messages = [];
         }
@@ -803,11 +826,7 @@
 
       document.getElementById("deleteThread").addEventListener("click", () => {
         setOptionsOpen(false);
-        if (replyTimer) {
-          window.clearTimeout(replyTimer);
-          replyTimer = null;
-          isGenerating = false;
-        }
+        cancelActiveRequest();
         delete threads[activeThreadId];
         const remainingIds = Object.keys(threads);
         if (remainingIds.length === 0) {
