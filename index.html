@@ -20,7 +20,9 @@
         --muted: #9a9a9a;
       }
 
-      * {
+      *,
+      *::before,
+      *::after {
         box-sizing: border-box;
       }
 
@@ -302,6 +304,7 @@
     <script>
       const API_BASE_URL = "https://nextstep-ai-backend-m7j7.onrender.com";
       const STORAGE_KEY = "nextstep_ai_chats_v1";
+      const REQUEST_TIMEOUT_MS = 75000;
 
       const sidebar = document.getElementById("sidebar");
       const mobileToggle = document.getElementById("mobileToggle");
@@ -316,7 +319,7 @@
       let activeChatId = Object.keys(chats)[0];
       let isSending = false;
 
-      if (!activeChatId) {
+      if (!activeChatId || !chats[activeChatId]) {
         activeChatId = createChat();
       }
 
@@ -387,6 +390,17 @@
         sendBtn.disabled = isSending || !messageInput.value.trim();
       }
 
+      function extractReply(data) {
+        if (!data || typeof data !== "object") return "No response received.";
+        return (
+          data.reply ??
+          data.response ??
+          data.answer ??
+          data.message ??
+          "No response received."
+        );
+      }
+
       async function sendMessage(text) {
         const prompt = text.trim();
         if (!prompt || isSending) return;
@@ -406,12 +420,18 @@
         renderHistory();
         renderMessages();
 
-        // Temporary typing bubble
         const typingEl = document.createElement("div");
         typingEl.className = "msg assistant";
         typingEl.textContent = "Thinking...";
         messagesEl.appendChild(typingEl);
         messagesEl.scrollTop = messagesEl.scrollHeight;
+
+        const wakeupTimer = setTimeout(() => {
+          typingEl.textContent = "Waking up server (Render cold start)...";
+        }, 6000);
+
+        const controller = new AbortController();
+        const timeoutTimer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
         const history = chat.messages.slice(0, -1);
 
@@ -419,6 +439,7 @@
           const res = await fetch(`${API_BASE_URL}/api/chat`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
             body: JSON.stringify({
               threadId: chatId,
               message: prompt,
@@ -431,18 +452,21 @@
           }
 
           const data = await res.json();
-          const reply = data.reply || "No response received.";
+          const reply = String(extractReply(data));
 
           chat.messages.push({ role: "assistant", text: reply });
           saveChats();
         } catch (err) {
           console.error(err);
-          chat.messages.push({
-            role: "assistant",
-            text: "Backend se connect nahi ho paya. Thodi der baad try karo.",
-          });
+          const errorMsg =
+            err.name === "AbortError"
+              ? "Server ne time ke andar respond nahi kiya. Thodi der baad try karo."
+              : "Backend se connect nahi ho paya. CORS ya Render service status check karo.";
+          chat.messages.push({ role: "assistant", text: errorMsg });
           saveChats();
         } finally {
+          clearTimeout(wakeupTimer);
+          clearTimeout(timeoutTimer);
           isSending = false;
           updateInputState();
           renderMessages();
